@@ -10,9 +10,11 @@ _NAME_FORMS = ("dns", "ip", "email", "directory")
 def _norm_dns(value):
     if not isinstance(value, str):
         raise ValueError("invalid DNS name")
-    text = value.strip()
+    text = value.strip().lower()
     if not text:
         raise ValueError("invalid DNS name")
+    if text.endswith("."):
+        text = text[:-1]
     if not text:
         raise ValueError("invalid DNS name")
     labels = text.split(".")
@@ -26,7 +28,7 @@ def _norm_dns(value):
 def _dns_constraint(value):
     if not isinstance(value, str):
         raise ValueError("invalid DNS constraint")
-    text = value.strip()
+    text = value.strip().lower()
     if not text:
         raise ValueError("invalid DNS constraint")
     if text.startswith("."):
@@ -92,7 +94,7 @@ def parse_constraints(spec):
             elif kind == "directory":
                 normalised = _directory_constraint(value)
             else:
-                continue
+                raise ValueError("unsupported name form")
             result[bucket].append({"type": kind, "value": normalised})
     return result
 
@@ -127,7 +129,7 @@ def match_dns(name, constraint):
     base = _norm_dns(constraint)
     if host == base:
         return True
-    if not host.endswith(base):
+    if not host.endswith("." + base):
         return False
     return True
 
@@ -141,7 +143,7 @@ def match_ip(name, constraint):
         raise ValueError("invalid IP name") from exc
     if address.version != network.version:
         raise ValueError("address family mismatch")
-    return address == network.network_address
+    return (int(address) & int(network.netmask)) == int(network.network_address)
 
 
 def match_email(name, constraint):
@@ -155,8 +157,8 @@ def match_email(name, constraint):
         c_local, _, c_host = constraint.rpartition("@")
         if not c_local or not c_host:
             raise ValueError("invalid email constraint")
-        return local.lower() == c_local.lower() and host.lower() == c_host.lower()
-    return host.lower() == _norm_dns(constraint)
+        return local == c_local and host.lower() == c_host.lower()
+    return match_dns(host, constraint)
 
 
 def match_directory(name, constraint):
@@ -165,11 +167,11 @@ def match_directory(name, constraint):
         raise ValueError("invalid directory name")
     if not isinstance(constraint, dict) or not constraint:
         raise ValueError("invalid directory constraint")
-    folded_name = {key.lower(): value.lower() for key, value in name.items()}
-    folded_constraint = {
-        key.lower(): value.lower() for key, value in constraint.items()
-    }
-    return folded_name == folded_constraint
+    for key, value in constraint.items():
+        wanted = name.get(key)
+        if not isinstance(wanted, str) or wanted.lower() != value.lower():
+            return False
+    return True
 
 
 def _matches(kind, name_value, constraint_value):
@@ -187,7 +189,7 @@ def check_name(name, constraints):
     forms = _normalise_name(name)
     rules = parse_constraints(constraints)
 
-    excluded = []
+    excluded = rules["excluded"]
     for rule in excluded:
         if rule["type"] in forms and _matches(rule["type"], forms[rule["type"]], rule["value"]):
             return {"permitted": False, "reason": "excluded"}
@@ -197,7 +199,7 @@ def check_name(name, constraints):
             rule["value"] for rule in rules["permitted"] if rule["type"] == kind
         ]
         if not permitted_for_kind:
-            return {"permitted": False, "reason": "not-permitted"}
+            continue
         if not any(_matches(kind, value, rule) for rule in permitted_for_kind):
             return {"permitted": False, "reason": "not-permitted"}
     return {"permitted": True, "reason": "ok"}
